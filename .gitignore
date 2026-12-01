@@ -20,3 +20,5 @@ server/uploads/
 Thumbs.db
 .vs/
 .idea/
+
+backups/

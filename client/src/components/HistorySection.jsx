@@ -190,7 +190,7 @@ export default function HistorySection({
   // Helper to determine if a date has mobile records in history
   const getDayRecordInfo = (day, mIdx = currentMonthIndex, yr = currentYear) => {
     const dateStr = `${yr}-${String(mIdx + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
-    return availableDays.find(d => d.task_date === dateStr || d.task_number === day);
+    return availableDays.find(d => d.task_date === dateStr || (!d.task_date && d.task_number === day));
   };
 
   // Detect series of device (e.g. 'New 68' -> 'New', 'Pn 27' -> 'Pn', 'Cass 8' -> 'Cass')

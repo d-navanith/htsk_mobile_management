@@ -116,6 +116,14 @@ export default function Dashboard({
   ];
   const weekDays = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 
+  // Short date hint (e.g. "Dec 1") shown beside task names, since task numbers repeat every month
+  const fmtTaskDate = (s) => {
+    const p = (s || '').split('-');
+    if (p.length !== 3) return '';
+    const m = monthNames[parseInt(p[1], 10) - 1];
+    return m ? `${m.slice(0, 3)} ${parseInt(p[2], 10)}` : '';
+  };
+
   // Fetch KPIs and records for selected day/task
   const fetchDashboardData = async (taskNum = selectedTaskNumber, dateStr = selectedDateStr, viewAll = isViewAllDays) => {
     setLoading(true);
@@ -512,14 +520,18 @@ export default function Dashboard({
   // Check if a date has records in availableDays
   const getDayRecordInfo = (day, mIdx = currentMonthIndex, yr = currentYear) => {
     const dateStr = `${yr}-${String(mIdx + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
-    return availableDays.find(d => d.task_date === dateStr || d.task_number === day);
+    // Match by full calendar date. task_number is day-of-month and repeats every month, so only fall back to it when a row has no date.
+    return availableDays.find(d => d.task_date === dateStr || (!d.task_date && d.task_number === day));
   };
 
   // Helper to sync comparison dropdowns when user selects a task day on the calendar
-  const syncComparisonForTaskNumber = (taskNum) => {
+  const syncComparisonForTaskNumber = (taskNum, taskDate = null) => {
     if (!taskNum || taskNum === 'all' || taskOptions.length === 0) return;
-    // Find latest round for this taskNum
-    const matchingOpts = taskOptions.filter(o => o.task_number === Number(taskNum));
+    // Find latest round for this task (scoped to its calendar date when known, since task numbers repeat each month)
+    let matchingOpts = taskOptions.filter(o => o.task_number === Number(taskNum) && (!taskDate || o.task_date === taskDate));
+    if (matchingOpts.length === 0 && taskDate) {
+      matchingOpts = taskOptions.filter(o => o.task_number === Number(taskNum));
+    }
     if (matchingOpts.length > 0) {
       const targetOpt = matchingOpts[matchingOpts.length - 1];
       const targetIdx = taskOptions.findIndex(o => o.key === targetOpt.key);
@@ -543,7 +555,7 @@ export default function Dashboard({
     setSelectedTaskNumber(taskNum);
     setIsViewAllDays(false);
     fetchDashboardData(taskNum, dateStr, false);
-    syncComparisonForTaskNumber(taskNum);
+    syncComparisonForTaskNumber(taskNum, dateStr);
   };
 
   // Quick switch to specific task
@@ -569,7 +581,7 @@ export default function Dashboard({
     setSelectedTaskNumber(task.task_number);
     setIsViewAllDays(false);
     fetchDashboardData(task.task_number, task.task_date, false);
-    syncComparisonForTaskNumber(task.task_number);
+    syncComparisonForTaskNumber(task.task_number, task.task_date);
   };
 
   // Reset to latest day
@@ -590,7 +602,7 @@ export default function Dashboard({
   const handleStepDay = (direction) => {
     if (availableDays.length === 0) return;
     const currentIndex = availableDays.findIndex(d =>
-      d.task_number === selectedTaskNumber || d.task_date === selectedDateStr
+      selectedDateStr ? d.task_date === selectedDateStr : d.task_number === selectedTaskNumber
     );
     if (currentIndex === -1) {
       handleQuickTaskSelect(availableDays[0]);
@@ -719,7 +731,7 @@ export default function Dashboard({
       return matchesSearch && matchesGroup && matchesShift && matchesStatus && matchesCompareCategory && matchesDevice;
     });
 
-  const isCurrentFilterLatest = kpis.isLatest || (availableDays[0] && availableDays[0].task_number === selectedTaskNumber);
+  const isCurrentFilterLatest = kpis.isLatest || (availableDays[0] && availableDays[0].task_number === selectedTaskNumber && (!selectedDateStr || availableDays[0].task_date === selectedDateStr));
 
   return (
     <div className="responsive-section-container">
@@ -1294,7 +1306,7 @@ export default function Dashboard({
             >
               {taskOptions.map(opt => (
                 <option key={`from-${opt.key}`} value={opt.key}>
-                  {opt.label}
+                  {opt.label}{fmtTaskDate(opt.task_date) ? ` (${fmtTaskDate(opt.task_date)})` : ''}
                 </option>
               ))}
             </select>
@@ -1331,7 +1343,7 @@ export default function Dashboard({
             >
               {taskOptions.map(opt => (
                 <option key={`to-${opt.key}`} value={opt.key}>
-                  {opt.label}
+                  {opt.label}{fmtTaskDate(opt.task_date) ? ` (${fmtTaskDate(opt.task_date)})` : ''}
                 </option>
               ))}
             </select>

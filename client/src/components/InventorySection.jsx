@@ -598,7 +598,7 @@ export default function InventorySection({
               Switch Day:
             </span>
             {availableDays.map(d => {
-              const isSelected = activeDay.task_number === d.task_number;
+              const isSelected = activeDay.task_number === d.task_number && (!activeDay.task_date || !d.task_date || activeDay.task_date === d.task_date);
               return (
                 <button
                   key={d.task_number}

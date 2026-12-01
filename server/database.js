@@ -658,7 +658,7 @@ async function getAllRecords(filters = {}) {
     query += ` AND task_date = ?`;
     params.push(filters.task_date);
   } else if (filters.current_active || filters.dashboard_active) {
-    query += ` AND task_number = (SELECT COALESCE(MAX(task_number), 17) FROM device_records)`;
+    query += ` AND task_number = (SELECT COALESCE((SELECT task_number FROM device_records ORDER BY task_date DESC, task_number DESC, id DESC LIMIT 1), 17))`;
   }
 
   if (filters.round_number !== undefined && filters.round_number !== 'all' && filters.round_number !== '') {
@@ -710,8 +710,9 @@ async function insertDeviceRecord({
 
   // 2. If task_number or task_date are still not provided, default dynamically to the latest active task and date
   if (!task_number || !task_date) {
-    const latestRoundRow = await dbGet(`SELECT task_number, task_date, round_number FROM daily_task_rounds ORDER BY task_number DESC, round_number DESC LIMIT 1`);
-    const latestRecRow = await dbGet(`SELECT MAX(task_number) as latestTask, MAX(task_date) as latestDate FROM device_records`);
+    // Latest = most recent calendar date (task_number is day-of-month and resets every month)
+    const latestRoundRow = await dbGet(`SELECT task_number, task_date, round_number FROM daily_task_rounds ORDER BY task_date DESC, task_number DESC, round_number DESC LIMIT 1`);
+    const latestRecRow = await dbGet(`SELECT task_number as latestTask, task_date as latestDate FROM device_records ORDER BY task_date DESC, task_number DESC, id DESC LIMIT 1`);
     if (!task_number) {
       task_number = (latestRoundRow && latestRoundRow.task_number) || (latestRecRow && latestRecRow.latestTask) || 21;
     }
@@ -1536,7 +1537,8 @@ async function getDashboardKPIs(taskNumber, taskDate) {
   const totalStock = (invCountRow && invCountRow.count > 0) ? invCountRow.count : ((settings && settings.total_inventory_stock) ? settings.total_inventory_stock : 257);
 
   // Find latest active task number and date
-  const latestTaskRow = await dbGet(`SELECT MAX(task_number) as latestTask, MAX(task_date) as latestDate FROM device_records`);
+  // Latest = most recent calendar date (task_number is day-of-month: Dec 1 = Task #1 must beat Nov 30 = Task #30)
+  const latestTaskRow = await dbGet(`SELECT task_number as latestTask, task_date as latestDate FROM device_records ORDER BY task_date DESC, task_number DESC, id DESC LIMIT 1`);
   const latestTask = (latestTaskRow && latestTaskRow.latestTask) ? latestTaskRow.latestTask : 17;
   const latestDate = (latestTaskRow && latestTaskRow.latestDate) ? latestTaskRow.latestDate : '2026-11-19';
 
@@ -1554,7 +1556,13 @@ async function getDashboardKPIs(taskNumber, taskDate) {
       activeTask = records[0].task_number;
     }
   } else {
-    records = await dbAll(`SELECT * FROM device_records WHERE task_number = ?`, [activeTask]);
+    const explicitNumber = (taskNumber !== undefined && taskNumber !== null && taskNumber !== 'all');
+    if (!explicitNumber) {
+      // Defaulting to latest day: scope by BOTH task number and its date so same-numbered tasks of other months never mix in
+      records = await dbAll(`SELECT * FROM device_records WHERE task_number = ? AND task_date = ?`, [activeTask, latestDate]);
+    } else {
+      records = await dbAll(`SELECT * FROM device_records WHERE task_number = ?`, [activeTask]);
+    }
     if (records.length > 0 && records[0].task_date) {
       effectiveDate = records[0].task_date;
     } else if (activeTask === latestTask) {
@@ -1594,7 +1602,7 @@ async function getDashboardKPIs(taskNumber, taskDate) {
     needAnUpdate: needAnUpdateCount,
     activeTaskNumber: activeTask,
     activeTaskDate: effectiveDate || (activeTask === 17 ? '2026-11-17' : (activeTask === 18 ? '2026-11-18' : '2026-11-19')),
-    isLatest: activeTask === latestTask,
+    isLatest: (effectiveDate && effectiveDate !== 'All Dates') ? effectiveDate === latestDate : activeTask === latestTask,
     latestTaskNumber: latestTask,
     latestTaskDate: latestDate,
     totalRecords: records.length,
@@ -1715,7 +1723,7 @@ async function getActiveDevicesList(filter = {}) {
 
   // If no specific task/date requested and not asking for all records, show latest task
   if (!filter.task_number && !filter.task_date && !filter.all) {
-    whereClauses.push("task_number = (SELECT COALESCE(MAX(task_number), 17) FROM device_records)");
+    whereClauses.push("task_number = (SELECT COALESCE((SELECT task_number FROM device_records ORDER BY task_date DESC, task_number DESC, id DESC LIMIT 1), 17))");
   }
 
   const sql = `
@@ -1782,7 +1790,7 @@ async function getHistoryAvailableDays() {
     FROM device_records
     WHERE taking_device IS NOT NULL AND taking_device != ''
     GROUP BY task_number, task_date
-    ORDER BY task_number DESC
+    ORDER BY task_date DESC, task_number DESC
   `);
 }
 
@@ -2229,7 +2237,7 @@ async function getAllInventoryItems(filter = {}) {
     SELECT task_number, task_date 
     FROM device_records 
     WHERE taking_device IS NOT NULL AND taking_device != ''
-    ORDER BY task_number DESC, task_date DESC, id DESC 
+    ORDER BY task_date DESC, task_number DESC, id DESC 
     LIMIT 1
   `);
 
@@ -2241,11 +2249,13 @@ async function getAllInventoryItems(filter = {}) {
     ? filter.task_date
     : (latestTaskRow ? latestTaskRow.task_date : '2026-11-18');
 
-  // 2. Fetch the records for that active day
+  // 2. Fetch the records for that active day (scoped by date as well, so same-numbered tasks of other months never mix in)
+  const explicitInvNumber = filter.task_number !== undefined && filter.task_number !== 'all' && filter.task_number !== '';
+  const invDateScope = filter.task_date ? filter.task_date : (explicitInvNumber ? '' : activeTaskDate);
   const dayRecords = await dbAll(`
     SELECT * FROM device_records 
-    WHERE task_number = ? AND taking_device IS NOT NULL AND taking_device != ''
-  `, [activeTaskNumber]);
+    WHERE task_number = ? AND (? = '' OR task_date = ?) AND taking_device IS NOT NULL AND taking_device != ''
+  `, [activeTaskNumber, invDateScope, invDateScope]);
 
   // 3. Map active devices on that active day using normalized key (e.g. "Cass 02" -> "cass2")
   const activeMap = new Map();
@@ -2371,7 +2381,7 @@ async function getAllInventoryItems(filter = {}) {
     FROM device_records 
     WHERE taking_device IS NOT NULL AND taking_device != ''
     GROUP BY task_number, task_date 
-    ORDER BY task_number DESC
+    ORDER BY task_date DESC, task_number DESC
   `);
 
   return {
@@ -2379,7 +2389,7 @@ async function getAllInventoryItems(filter = {}) {
     activeDay: {
       task_number: activeTaskNumber,
       task_date: activeTaskDate,
-      isLatest: latestTaskRow ? activeTaskNumber === latestTaskRow.task_number : true,
+      isLatest: latestTaskRow ? (activeTaskNumber === latestTaskRow.task_number && activeTaskDate === latestTaskRow.task_date) : true,
       latestTaskNumber: latestTaskRow ? latestTaskRow.task_number : 19,
       latestTaskDate: latestTaskRow ? latestTaskRow.task_date : '2026-11-19'
     },
@@ -3238,15 +3248,15 @@ async function getAvailableTaskComparisonList() {
   const rounds = await dbAll(`
     SELECT id, task_number, round_number, round_name, task_date, check_time, total_devices, added_count, removed_count
     FROM daily_task_rounds
-    ORDER BY task_number ASC, round_number ASC
+    ORDER BY task_date ASC, task_number ASC, round_number ASC
   `);
 
   const distinctRecordTasks = await dbAll(`
     SELECT task_number, task_date, COUNT(*) as total_records
     FROM device_records
     WHERE task_number IS NOT NULL
-    GROUP BY task_number
-    ORDER BY task_number ASC
+    GROUP BY task_number, task_date
+    ORDER BY task_date ASC, task_number ASC
   `);
 
   const optionMap = new Map();
@@ -3281,6 +3291,10 @@ async function getAvailableTaskComparisonList() {
   }
 
   const options = Array.from(optionMap.values()).sort((a, b) => {
+    // Chronological order by calendar date first (task_number is day-of-month and resets monthly)
+    const da = a.task_date || '';
+    const db = b.task_date || '';
+    if (da !== db) return da < db ? -1 : 1;
     if (a.task_number !== b.task_number) return a.task_number - b.task_number;
     return a.round_number - b.round_number;
   });

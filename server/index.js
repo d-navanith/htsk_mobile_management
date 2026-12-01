@@ -68,6 +68,7 @@ const {
   resolveDroppedDevicesBulk,
   getAvailableTaskComparisonList,
   compareTwoTasks,
+  resolveTaskNumberForDate,
   dbRun,
   dbGet,
   dbAll
@@ -578,10 +579,11 @@ app.post('/api/daily-task/delete-record', requireCapability('delete_records'), a
 // 4c. Delete Full Task Table / Round (and restore previous round if deleting round > 1)
 app.post('/api/daily-task/delete-round', requireCapability('delete_records'), async (req, res) => {
   try {
-    const { round_id, task_number, round_number, admin_user } = req.body;
+    const { round_id, task_number, task_date, round_number, admin_user } = req.body;
     const result = await deleteFullTaskRound({
       round_id,
       task_number,
+      task_date,
       round_number,
       admin_user: admin_user || 'Shanaka'
     });
@@ -595,10 +597,11 @@ app.post('/api/daily-task/delete-round', requireCapability('delete_records'), as
 app.delete('/api/daily-task/rounds/:id', requireCapability('delete_records'), async (req, res) => {
   try {
     const roundId = req.params.id;
-    const { task_number, round_number, admin_user } = { ...req.query, ...req.body };
+    const { task_number, task_date, round_number, admin_user } = { ...req.query, ...req.body };
     const result = await deleteFullTaskRound({
       round_id: roundId,
       task_number,
+      task_date,
       round_number,
       admin_user: admin_user || 'Shanaka'
     });
@@ -710,12 +713,13 @@ app.put('/api/daily-task/rounds/:id', requireCapability('manage_devices'), async
 // 5g. Resolve Dropped / Missing Device in Round Check (Mark as Returned or Missing)
 app.post('/api/daily-task/resolve-device', requireCapability('manage_devices'), async (req, res) => {
   try {
-    const { task_number, round_number, device_tag, action, admin_user } = req.body;
+    const { task_number, task_date, round_number, device_tag, action, admin_user } = req.body;
     if (!device_tag || !action) {
       return res.status(400).json({ success: false, error: 'device_tag and action (returned/missing) are required' });
     }
     const result = await resolveDroppedDevice({
       task_number: task_number ? parseInt(task_number) : 19,
+      task_date: task_date || null,
       round_number: round_number ? parseInt(round_number) : 1,
       device_tag,
       action,
@@ -731,12 +735,13 @@ app.post('/api/daily-task/resolve-device', requireCapability('manage_devices'), 
 // 5g-bulk. Bulk Resolve Dropped / Missing Devices (e.g. Mark All Returned)
 app.post('/api/daily-task/resolve-devices-bulk', requireCapability('manage_devices'), async (req, res) => {
   try {
-    const { task_number, round_number, device_tags = [], action = 'returned', admin_user } = req.body;
+    const { task_number, task_date, round_number, device_tags = [], action = 'returned', admin_user } = req.body;
     if (!Array.isArray(device_tags) || device_tags.length === 0) {
       return res.status(400).json({ success: false, error: 'device_tags array is required' });
     }
     const result = await resolveDroppedDevicesBulk({
       task_number: task_number ? parseInt(task_number) : 19,
+      task_date: task_date || null,
       round_number: round_number ? parseInt(round_number) : 1,
       device_tags,
       action,
@@ -1483,8 +1488,9 @@ app.post('/api/upload/confirm', requireCapability('manage_devices'), async (req,
       return res.status(400).json({ success: false, error: 'No valid rows found' });
     }
 
-    const tNum = task_number ? parseInt(task_number) : 17;
     const tDate = task_date || '2026-08-17';
+    const resolvedUploadNum = /^\d{4}-\d{2}-\d{2}$/.test(tDate) ? await resolveTaskNumberForDate(tDate) : null;
+    const tNum = resolvedUploadNum || (task_number ? parseInt(task_number) : 17);
 
     if (replaceMode) {
       const dbRunLocal = require('./database').dbRun || null;

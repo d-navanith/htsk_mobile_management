@@ -651,12 +651,14 @@ async function getAllRecords(filters = {}) {
     params.push(filters.sign);
   }
 
-  if (filters.task_number !== undefined && filters.task_number !== 'all') {
-    query += ` AND task_number = ?`;
-    params.push(filters.task_number);
-  } else if (filters.task_date) {
+  if (filters.task_number === 'all') {
+    // No task/date filter
+  } else if (filters.task_date && filters.task_date !== 'All Dates') {
     query += ` AND task_date = ?`;
     params.push(filters.task_date);
+  } else if (filters.task_number !== undefined) {
+    query += ` AND task_number = ?`;
+    params.push(filters.task_number);
   } else if (filters.current_active || filters.dashboard_active) {
     query += ` AND task_number = (SELECT COALESCE((SELECT task_number FROM device_records ORDER BY task_date DESC, task_number DESC, id DESC LIMIT 1), 17))`;
   }
@@ -721,8 +723,9 @@ async function insertDeviceRecord({
     }
   }
 
-  const tNum = parseInt(task_number, 10) || 21;
-  const tDate = task_date || `2026-11-${String(tNum).padStart(2, '0')}`;
+  const tDate = task_date || `2026-11-${String(parseInt(task_number, 10) || 21).padStart(2, '0')}`;
+  const resolvedNum = (!targetRound && taskDayFromDate(tDate)) ? await resolveTaskNumberForDate(tDate) : null;
+  const tNum = resolvedNum || parseInt(task_number, 10) || 21;
 
   // 3. Find the matching round in daily_task_rounds for (tNum, round_number) or latest round for tNum
   if (!targetRound) {
@@ -928,7 +931,7 @@ async function insertDeviceRecord({
         tNum,
         tDate,
         assignedRoundNumber,
-        `Task ${tNum}.${assignedRoundNumber}`,
+        `Task ${taskDisplayNo(tNum, tDate)}.${assignedRoundNumber}`,
         cleanIssuedAt,
         allTaskRecs.length,
         allTaskRecs.length,
@@ -1196,7 +1199,7 @@ async function deleteRoundOrDeviceRecord({
   if (numId) {
     const existing = await getRecordById(numId);
     if (existing) {
-      if (!targetTaskNumber && existing.task_number) targetTaskNumber = existing.task_number;
+      if (existing.task_number) targetTaskNumber = existing.task_number;
       if (!targetDeviceTag && existing.taking_device) targetDeviceTag = existing.taking_device;
       if (!targetEmpName && existing.name) targetEmpName = existing.name;
 
@@ -1217,6 +1220,11 @@ async function deleteRoundOrDeviceRecord({
       const res = await dbRun(`DELETE FROM device_records WHERE id = ?`, [numId]);
       deletedFromRecords += (res?.changes || 1);
     }
+  }
+
+  if (deletedFromRecords === 0 && taskDayFromDate(task_date)) {
+    const resolved = await resolveTaskNumberForDate(task_date);
+    if (resolved) targetTaskNumber = resolved;
   }
 
   // 2. Also search device_records if task_number and device_tag or emp_name are specified
@@ -1372,6 +1380,7 @@ async function deleteDeviceRecord(id, admin_user = 'Shanaka') {
 async function deleteFullTaskRound({
   round_id = null,
   task_number = null,
+  task_date = null,
   round_number = null,
   admin_user = 'Shanaka'
 } = {}) {
@@ -1381,8 +1390,9 @@ async function deleteFullTaskRound({
   if (numRoundId) {
     targetRound = await dbGet(`SELECT * FROM daily_task_rounds WHERE id = ?`, [numRoundId]);
   }
-  if (!targetRound && task_number !== null && task_number !== undefined) {
-    const tNum = parseInt(task_number, 10);
+  if (!targetRound && (task_number !== null && task_number !== undefined || taskDayFromDate(task_date))) {
+    const resolvedByDate = taskDayFromDate(task_date) ? await resolveTaskNumberForDate(task_date) : null;
+    const tNum = resolvedByDate || parseInt(task_number, 10);
     if (round_number !== null && round_number !== undefined) {
       targetRound = await dbGet(`SELECT * FROM daily_task_rounds WHERE task_number = ? AND round_number = ?`, [tNum, parseInt(round_number, 10)]);
     } else {
@@ -1390,7 +1400,7 @@ async function deleteFullTaskRound({
     }
   }
 
-  const resolvedTaskNumber = targetRound ? targetRound.task_number : (task_number ? parseInt(task_number, 10) : null);
+  const resolvedTaskNumber = targetRound ? targetRound.task_number : (taskDayFromDate(task_date) ? await resolveTaskNumberForDate(task_date) : (task_number ? parseInt(task_number, 10) : null));
   const resolvedRoundNumber = targetRound ? targetRound.round_number : (round_number ? parseInt(round_number, 10) : 1);
 
   if (!resolvedTaskNumber) {
@@ -1613,16 +1623,17 @@ async function getDashboardKPIs(taskNumber, taskDate) {
 // Daily Task KPIs calculation matching Task view & calendar
 // 4 Cards: Today Active Mobiles, Active In Shift, Returned Mobiles, Missing Devices
 async function getDailyTaskKPIs(taskNumber = 17, taskDate = null) {
+  const effectiveTaskNum = taskDayFromDate(taskDate) ? await resolveTaskNumberForDate(taskDate) : taskNumber;
   let query = `SELECT * FROM device_records WHERE task_number = ?`;
-  const params = [taskNumber];
+  const params = [effectiveTaskNum];
   if (taskDate) {
     query += ` AND task_date = ?`;
     params.push(taskDate);
   }
 
   const records = await dbAll(query, params);
-  const taskRounds = await getTaskRounds(taskNumber, taskDate);
-  const latestRound = await getLatestTaskRound(taskNumber, taskDate);
+  const taskRounds = await getTaskRounds(effectiveTaskNum, taskDate);
+  const latestRound = await getLatestTaskRound(effectiveTaskNum, taskDate);
 
   // 1. Collect from device_records (each return record represents a returned device instance)
   let returnedCount = 0;
@@ -1712,13 +1723,12 @@ async function getActiveDevicesList(filter = {}) {
   let whereClauses = ["taking_device IS NOT NULL AND taking_device != ''"];
   let params = [];
 
-  if (filter.task_number) {
-    whereClauses.push("task_number = ?");
-    params.push(Number(filter.task_number));
-  }
-  if (filter.task_date) {
+  if (filter.task_date && !filter.all) {
     whereClauses.push("task_date = ?");
     params.push(filter.task_date);
+  } else if (filter.task_number && !filter.all) {
+    whereClauses.push("task_number = ?");
+    params.push(Number(filter.task_number));
   }
 
   // If no specific task/date requested and not asking for all records, show latest task
@@ -2241,13 +2251,16 @@ async function getAllInventoryItems(filter = {}) {
     LIMIT 1
   `);
 
-  const activeTaskNumber = filter.task_number !== undefined && filter.task_number !== 'all' && filter.task_number !== ''
-    ? Number(filter.task_number)
-    : (latestTaskRow ? latestTaskRow.task_number : 18);
-
   const activeTaskDate = filter.task_date
     ? filter.task_date
     : (latestTaskRow ? latestTaskRow.task_date : '2026-11-18');
+
+  let activeTaskNumber = filter.task_number !== undefined && filter.task_number !== 'all' && filter.task_number !== ''
+    ? Number(filter.task_number)
+    : (latestTaskRow ? latestTaskRow.task_number : 18);
+  if (taskDayFromDate(filter.task_date) && filter.task_number !== 'all') {
+    activeTaskNumber = await resolveTaskNumberForDate(filter.task_date);
+  }
 
   // 2. Fetch the records for that active day (scoped by date as well, so same-numbered tasks of other months never mix in)
   const explicitInvNumber = filter.task_number !== undefined && filter.task_number !== 'all' && filter.task_number !== '';
@@ -2641,13 +2654,18 @@ async function seedInitialTaskRounds() {
 async function getTaskRounds(taskNumber, taskDate) {
   let query = `SELECT * FROM daily_task_rounds WHERE 1=1`;
   const params = [];
-  if (taskNumber !== undefined && taskNumber !== null && taskNumber !== 'all') {
-    query += ` AND task_number = ?`;
-    params.push(parseInt(taskNumber));
-  }
-  if (taskDate) {
+  if (taskDate && taskDayFromDate(taskDate)) {
     query += ` AND task_date = ?`;
     params.push(taskDate);
+  } else {
+    if (taskNumber !== undefined && taskNumber !== null && taskNumber !== 'all') {
+      query += ` AND task_number = ?`;
+      params.push(parseInt(taskNumber));
+    }
+    if (taskDate) {
+      query += ` AND task_date = ?`;
+      params.push(taskDate);
+    }
   }
   query += ` ORDER BY round_number ASC`;
   const rounds = await dbAll(query, params);
@@ -2734,7 +2752,7 @@ async function getTaskRounds(taskNumber, taskDate) {
     }
 
     const checkTime = r.check_time || (r.round_number === 1 ? '8.30 A.M.' : (r.round_number === 2 ? '02.00 P.M.' : '05.30 P.M.'));
-    const roundTitle = `Task ${r.task_number}.${r.round_number} : Time ${checkTime}`;
+    const roundTitle = `Task ${taskDisplayNo(r.task_number, r.task_date)}.${r.round_number} : Time ${checkTime}`;
 
     let parsedResolutions = {};
     if (r.resolutions_json) {
@@ -2789,13 +2807,18 @@ async function getTaskRounds(taskNumber, taskDate) {
 async function getLatestTaskRound(taskNumber, taskDate) {
   let query = `SELECT * FROM daily_task_rounds WHERE 1=1`;
   const params = [];
-  if (taskNumber !== undefined && taskNumber !== null && taskNumber !== 'all') {
-    query += ` AND task_number = ?`;
-    params.push(parseInt(taskNumber));
-  }
-  if (taskDate) {
+  if (taskDate && taskDayFromDate(taskDate)) {
     query += ` AND task_date = ?`;
     params.push(taskDate);
+  } else {
+    if (taskNumber !== undefined && taskNumber !== null && taskNumber !== 'all') {
+      query += ` AND task_number = ?`;
+      params.push(parseInt(taskNumber));
+    }
+    if (taskDate) {
+      query += ` AND task_date = ?`;
+      params.push(taskDate);
+    }
   }
   query += ` ORDER BY round_number DESC LIMIT 1`;
   const r = await dbGet(query, params);
@@ -2803,7 +2826,7 @@ async function getLatestTaskRound(taskNumber, taskDate) {
   const checkTime = r.check_time || (r.round_number === 1 ? '8.30 A.M.' : (r.round_number === 2 ? '02.00 P.M.' : '05.30 P.M.'));
   return {
     ...r,
-    round_title: `Task ${r.task_number}.${r.round_number} : Time ${checkTime}`,
+    round_title: `Task ${taskDisplayNo(r.task_number, r.task_date)}.${r.round_number} : Time ${checkTime}`,
     check_time: checkTime,
     added_devices: r.added_devices ? JSON.parse(r.added_devices) : [],
     removed_devices: r.removed_devices ? JSON.parse(r.removed_devices) : []
@@ -2828,7 +2851,8 @@ async function updateTaskRound(roundId, updates = {}) {
 }
 
 async function compareTaskRound(taskNumber, taskDate, newRawTextOrTags) {
-  const tNum = parseInt(taskNumber) || 19;
+  const resolvedNum = taskDayFromDate(taskDate) ? await resolveTaskNumberForDate(taskDate) : null;
+  const tNum = resolvedNum || parseInt(taskNumber) || 19;
   const latestRound = await getLatestTaskRound(tNum, taskDate);
   
   let previousTags = [];
@@ -2889,16 +2913,17 @@ async function saveTaskRound({
   rows = [],
   raw_list = ''
 }) {
-  const tNum = parseInt(task_number) || 19;
   const tDate = task_date || '2026-11-19';
+  const resolvedNum = taskDayFromDate(tDate) ? await resolveTaskNumberForDate(tDate) : null;
+  const tNum = resolvedNum || parseInt(task_number) || 19;
 
   const comparison = await compareTaskRound(tNum, tDate, raw_list || rows.map(r => r.taking_device));
   const assignedRoundNumber = round_number || comparison.nextRoundNumber;
   const assignedCheckTime = (check_time && check_time.trim())
     ? check_time.trim()
     : (assignedRoundNumber === 1 ? '8.30 A.M.' : (assignedRoundNumber === 2 ? '02.00 P.M.' : '05.30 P.M.'));
-  const assignedRoundName = round_name || `Task ${tNum}.${assignedRoundNumber}`;
-  const assignedRoundTitle = `Task ${tNum}.${assignedRoundNumber} : Time ${assignedCheckTime}`;
+  const assignedRoundName = round_name || `Task ${taskDisplayNo(tNum, tDate)}.${assignedRoundNumber}`;
+  const assignedRoundTitle = `Task ${taskDisplayNo(tNum, tDate)}.${assignedRoundNumber} : Time ${assignedCheckTime}`;
 
   const addedNormSet = new Set(comparison.addedDevices.map(normalizeDeviceTag));
 
@@ -3021,12 +3046,13 @@ async function saveTaskRound({
   };
 }
 
-async function resolveDroppedDevice({ task_number = 19, round_number, device_tag, action, admin_user = 'Shanaka' }) {
+async function resolveDroppedDevice({ task_number = 19, task_date = null, round_number, device_tag, action, admin_user = 'Shanaka' }) {
   if (!device_tag || !action) {
     throw new Error('Device tag and action are required');
   }
 
-  const tNum = parseInt(task_number) || 19;
+  const resolvedNum = taskDayFromDate(task_date) ? await resolveTaskNumberForDate(task_date) : null;
+  const tNum = resolvedNum || parseInt(task_number) || 19;
   const rNum = parseInt(round_number) || 1;
   const cleanTag = device_tag.trim();
   const normTag = normalizeDeviceTag(cleanTag);
@@ -3069,8 +3095,9 @@ async function resolveDroppedDevice({ task_number = 19, round_number, device_tag
     normalizeDeviceTag(r.return_device) === normTag
   );
 
-  // Also check previous tasks (e.g. task_number = tNum - 1)
-  const allPrevRecs = await dbAll(`SELECT id, taking_device, return_device FROM device_records WHERE task_number = ?`, [tNum - 1]);
+  // Also check the previous task day (by calendar date, since task numbers reset every month)
+  const prevTaskNumber = await getPreviousTaskNumber(round.task_date, tNum);
+  const allPrevRecs = prevTaskNumber === null ? [] : await dbAll(`SELECT id, taking_device, return_device FROM device_records WHERE task_number = ?`, [prevTaskNumber]);
   const prevMatches = allPrevRecs.filter(r => 
     normalizeDeviceTag(r.taking_device) === normTag || 
     normalizeDeviceTag(r.return_device) === normTag
@@ -3209,6 +3236,7 @@ async function resolveDroppedDevice({ task_number = 19, round_number, device_tag
 
 async function resolveDroppedDevicesBulk({
   task_number = 19,
+  task_date = null,
   round_number = 1,
   device_tags = [],
   action = 'returned',
@@ -3222,6 +3250,7 @@ async function resolveDroppedDevicesBulk({
     if (!tag || !String(tag).trim()) continue;
     const res = await resolveDroppedDevice({
       task_number,
+      task_date,
       round_number,
       device_tag: String(tag).trim(),
       action,
@@ -3265,7 +3294,7 @@ async function getAvailableTaskComparisonList() {
     const key = `${r.task_number}.${r.round_number}`;
     optionMap.set(key, {
       key,
-      label: `Task ${r.task_number}.${r.round_number}`,
+      label: `Task ${taskDisplayNo(r.task_number, r.task_date)}.${r.round_number}`,
       task_number: r.task_number,
       round_number: r.round_number,
       task_date: r.task_date,
@@ -3280,7 +3309,7 @@ async function getAvailableTaskComparisonList() {
       const key = `${t.task_number}.1`;
       optionMap.set(key, {
         key,
-        label: `Task ${t.task_number}.1`,
+        label: `Task ${taskDisplayNo(t.task_number, t.task_date)}.1`,
         task_number: t.task_number,
         round_number: 1,
         task_date: t.task_date,
@@ -3810,7 +3839,62 @@ async function compareTwoTasks(fromKey = '20.1', toKey = '21.1') {
   };
 }
 
+// ==========================================
+// TASK NUMBERING (month-safe)
+// task_number historically = day of month, which repeats every month (Dec 15 vs Nov 15) and the
+// unique key (task_number, round_number) would collide. Each calendar date keeps ONE stable internal
+// task_number: existing dates keep theirs; a new date uses its day-of-month if free, otherwise
+// day + 100*monthOffset (e.g. Dec 15 -> 115). Screens always show the plain day number.
+// ==========================================
+function taskDayFromDate(taskDate) {
+  if (typeof taskDate !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(taskDate)) return null;
+  const d = parseInt(taskDate.slice(8, 10), 10);
+  return d >= 1 && d <= 31 ? d : null;
+}
+
+function taskDisplayNo(taskNumber, taskDate) {
+  return taskDayFromDate(taskDate) || taskNumber;
+}
+
+async function resolveTaskNumberForDate(taskDate) {
+  const day = taskDayFromDate(taskDate);
+  if (!day) return null;
+
+  const exRound = await dbGet(`SELECT task_number FROM daily_task_rounds WHERE task_date = ? ORDER BY round_number ASC LIMIT 1`, [taskDate]);
+  if (exRound) return exRound.task_number;
+  const exRec = await dbGet(`SELECT task_number FROM device_records WHERE task_date = ? AND task_number IS NOT NULL LIMIT 1`, [taskDate]);
+  if (exRec) return exRec.task_number;
+
+  const isFree = async (n) => {
+    const a = await dbGet(`SELECT 1 AS x FROM daily_task_rounds WHERE task_number = ? AND task_date <> ? LIMIT 1`, [n, taskDate]);
+    if (a) return false;
+    const b = await dbGet(`SELECT 1 AS x FROM device_records WHERE task_number = ? AND task_date <> ? LIMIT 1`, [n, taskDate]);
+    return !b;
+  };
+
+  if (await isFree(day)) return day;
+  const y = parseInt(taskDate.slice(0, 4), 10);
+  const m = parseInt(taskDate.slice(5, 7), 10);
+  const k = Math.max(1, (y - 2026) * 12 + (m - 11));
+  for (let i = 0; i < 240; i++) {
+    const cand = day + 100 * (k + i);
+    if (await isFree(cand)) return cand;
+  }
+  return day;
+}
+
+async function getPreviousTaskNumber(taskDate, tNum) {
+  if (taskDayFromDate(taskDate)) {
+    const r = await dbGet(`SELECT task_number FROM device_records WHERE task_date < ? AND task_number IS NOT NULL ORDER BY task_date DESC, id DESC LIMIT 1`, [taskDate]);
+    return r ? r.task_number : null;
+  }
+  return tNum - 1;
+}
+
 module.exports = {
+  resolveTaskNumberForDate,
+  taskDisplayNo,
+  getPreviousTaskNumber,
   db,
   initDatabase,
   getAllRecords,

@@ -281,6 +281,7 @@ export default function Dashboard({
         },
         body: JSON.stringify({
           task_number: targetTaskNum,
+          task_date: comparisonData?.toTask?.task_date || selectedDateStr,
           round_number: targetRoundNum,
           device_tag: deviceTag,
           action,
@@ -322,6 +323,7 @@ export default function Dashboard({
         },
         body: JSON.stringify({
           task_number: targetTaskNum,
+          task_date: comparisonData?.toTask?.task_date || selectedDateStr,
           round_number: targetRoundNum,
           device_tags: tagsToMark,
           action: 'returned',
@@ -400,6 +402,7 @@ export default function Dashboard({
         },
         body: JSON.stringify({
           task_number: targetTaskNum,
+          task_date: comparisonData?.toTask?.task_date || selectedDateStr,
           round_number: targetRoundNum,
           admin_user: currentUserName || 'Shanaka'
         })
@@ -528,8 +531,8 @@ export default function Dashboard({
   const syncComparisonForTaskNumber = (taskNum, taskDate = null) => {
     if (!taskNum || taskNum === 'all' || taskOptions.length === 0) return;
     // Find latest round for this task (scoped to its calendar date when known, since task numbers repeat each month)
-    let matchingOpts = taskOptions.filter(o => o.task_number === Number(taskNum) && (!taskDate || o.task_date === taskDate));
-    if (matchingOpts.length === 0 && taskDate) {
+    let matchingOpts = taskDate ? taskOptions.filter(o => o.task_date === taskDate) : [];
+    if (matchingOpts.length === 0) {
       matchingOpts = taskOptions.filter(o => o.task_number === Number(taskNum));
     }
     if (matchingOpts.length > 0) {

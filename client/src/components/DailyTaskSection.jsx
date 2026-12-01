@@ -150,6 +150,7 @@ export default function DailyTaskSection({
         headers: getAuthHeaders(),
         body: JSON.stringify({
           task_number: taskNumber,
+          task_date: `${currentYear}-${String(currentMonthIndex + 1).padStart(2, '0')}-${String(selectedDay).padStart(2, '0')}`,
           round_number: roundNumber,
           device_tag: deviceTag,
           action: action,
@@ -188,6 +189,7 @@ export default function DailyTaskSection({
         headers: getAuthHeaders(),
         body: JSON.stringify({
           task_number: taskNum,
+          task_date: `${currentYear}-${String(currentMonthIndex + 1).padStart(2, '0')}-${String(selectedDay).padStart(2, '0')}`,
           round_number: roundNum,
           device_tags: deviceTags,
           action: 'returned',
@@ -611,6 +613,7 @@ export default function DailyTaskSection({
         body: JSON.stringify({
           round_id: typeof roundToDelete.id === 'number' ? roundToDelete.id : null,
           task_number: selectedDay,
+          task_date: `${currentYear}-${String(currentMonthIndex + 1).padStart(2, '0')}-${String(selectedDay).padStart(2, '0')}`,
           round_number: roundToDelete.round_number,
           admin_user: currentUserName || 'Shanaka'
         })

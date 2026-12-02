@@ -1635,57 +1635,39 @@ async function getDailyTaskKPIs(taskNumber = 17, taskDate = null) {
   const taskRounds = await getTaskRounds(effectiveTaskNum, taskDate);
   const latestRound = await getLatestTaskRound(effectiveTaskNum, taskDate);
 
-  // 1. Collect from device_records (each return record represents a returned device instance)
-  let returnedCount = 0;
+  // Returned Mobiles & Missing Devices:
+  // Derived strictly from the latest two-table comparison (before table vs latest table = latestRound.removed_devices).
+  // Only devices in that comparison that were explicitly marked 'returned' or 'missing' update these cards.
   const returnedDevSet = new Set();
   const missingDevSet = new Set();
 
-  for (const r of records) {
-    const returnDevs = parseDevices(r.return_device);
-    const takingDevs = parseDevices(r.taking_device);
-
-    for (const dev of returnDevs) {
-      const norm = normalizeDeviceTag(dev);
-      if (norm && !returnedDevSet.has(norm)) {
-        returnedCount++;
-        returnedDevSet.add(norm);
-        missingDevSet.delete(norm);
-      }
+  if (latestRound && latestRound.round_number >= 2 && Array.isArray(latestRound.removed_devices) && latestRound.removed_devices.length > 0) {
+    let latestOwnRes = {};
+    if (latestRound.resolutions_json && latestRound.resolutions_json.trim() !== '') {
+      try {
+        const parsed = JSON.parse(latestRound.resolutions_json);
+        for (const [k, v] of Object.entries(parsed)) {
+          expandResolutionAliases(latestOwnRes, k, v);
+        }
+      } catch (e) {}
     }
 
-    if (r.sign && r.sign.toLowerCase() === 'missing') {
-      for (const dev of takingDevs) {
-        const norm = normalizeDeviceTag(dev);
-        if (norm && !returnedDevSet.has(norm)) {
+    for (const devTag of latestRound.removed_devices) {
+      const norm = normalizeDeviceTag(devTag);
+      if (!norm) continue;
+      const res = latestOwnRes[norm] || latestOwnRes[String(devTag).trim()] || latestOwnRes[String(devTag).trim().toLowerCase()];
+      if (res && res.status === 'returned') {
+        returnedDevSet.add(norm);
+        missingDevSet.delete(norm);
+      } else if (res && res.status === 'missing') {
+        if (!returnedDevSet.has(norm)) {
           missingDevSet.add(norm);
         }
       }
     }
   }
 
-  // 2. Also collect from all rounds' resolutions for this task (if a dropped device was marked returned or missing
-  // that was not already recorded in device_records). Normalize alias keys to canonical device tag so expanded
-  // aliases in resolutions_json are never counted multiple times for the same physical device.
-  for (const rnd of taskRounds) {
-    if (rnd.resolutions) {
-      for (const [normTag, res] of Object.entries(rnd.resolutions)) {
-        const canonicalNorm = normalizeDeviceTag((res && res.device_tag) || normTag);
-        if (!canonicalNorm) continue;
-        if (res && res.status === 'returned') {
-          if (!returnedDevSet.has(canonicalNorm)) {
-            returnedCount++;
-            returnedDevSet.add(canonicalNorm);
-          }
-          missingDevSet.delete(canonicalNorm);
-        } else if (res && res.status === 'missing') {
-          if (!returnedDevSet.has(canonicalNorm)) {
-            missingDevSet.add(canonicalNorm);
-          }
-        }
-      }
-    }
-  }
-
+  const returnedCount = returnedDevSet.size;
   const missingCount = missingDevSet.size;
 
   // Total Taking count for this day (from latest round if present, or distinct taking devices)
@@ -1702,7 +1684,8 @@ async function getDailyTaskKPIs(taskNumber = 17, taskDate = null) {
     todayActiveCount = takingDevSet.size;
   }
 
-  const activeInShiftCount = Math.max(0, todayActiveCount - returnedCount);
+  // Latest table devices are active in shift (dropped/returned devices are already excluded from latestRound)
+  const activeInShiftCount = todayActiveCount;
   const newInRoundCount = records.filter(r => r.is_new_in_round === 1).length;
 
   return {
@@ -3078,15 +3061,24 @@ async function resolveDroppedDevice({ task_number = 19, task_date = null, round_
     } catch (e) {}
   }
 
-  const resolutionEntry = {
-    status: action, // 'returned' or 'missing'
-    device_tag: cleanTag,
-    resolved_at: new Date().toISOString(),
-    resolved_by: admin_user,
-    check_time: resolutionCheckTime
-  };
+  if (action === 'unmark') {
+    for (const key of Object.keys(resolutions)) {
+      const val = resolutions[key];
+      if (normalizeDeviceTag(key) === normTag || (val && normalizeDeviceTag(val.device_tag) === normTag)) {
+        delete resolutions[key];
+      }
+    }
+  } else {
+    const resolutionEntry = {
+      status: action, // 'returned' or 'missing'
+      device_tag: cleanTag,
+      resolved_at: new Date().toISOString(),
+      resolved_by: admin_user,
+      check_time: resolutionCheckTime
+    };
 
-  expandResolutionAliases(resolutions, cleanTag, resolutionEntry);
+    expandResolutionAliases(resolutions, cleanTag, resolutionEntry);
+  }
 
   // 2. Update daily_task_rounds resolutions_json
   await dbRun(`UPDATE daily_task_rounds SET resolutions_json = ? WHERE id = ?`, [JSON.stringify(resolutions), round.id]);
@@ -3195,6 +3187,46 @@ async function resolveDroppedDevice({ task_number = 19, task_date = null, round_
       admin_user,
       details: `${cleanTag} was missing in check and marked as MISSING by ${admin_user}.`
     });
+  } else if (action === 'unmark') {
+    for (const em of existingMatches) {
+      await dbRun(`
+        UPDATE device_records SET
+          return_device = '',
+          return_time = '',
+          sign = 'Done',
+          device_details = CASE
+            WHEN taking_device IS NOT NULL AND taking_device != '' THEN 'Taking: ' || taking_device
+            ELSE ''
+          END
+        WHERE id = ?
+      `, [em.id]);
+    }
+
+    for (const pm of prevMatches) {
+      await dbRun(`
+        UPDATE device_records SET
+          return_device = '',
+          return_time = '',
+          sign = 'Done',
+          device_details = CASE
+            WHEN taking_device IS NOT NULL AND taking_device != '' THEN 'Taking: ' || taking_device
+            ELSE ''
+          END
+        WHERE id = ?
+      `, [pm.id]);
+    }
+
+    await logHistoryEvent({
+      emp_name: admin_user,
+      action: 'Device Resolution Unmarked',
+      shift: 'Day',
+      group_name: '',
+      return_device: '',
+      taking_device: cleanTag,
+      sign: 'Done',
+      admin_user,
+      details: `${cleanTag} return/missing mark was removed (unmarked) by ${admin_user}.`
+    });
   }
 
   // 4. Update records_json in daily_task_rounds for this task if stored
@@ -3214,6 +3246,14 @@ async function resolveDroppedDevice({ task_number = 19, task_date = null, round_
                 return_time: resolutionCheckTime,
                 sign: 'Done',
                 device_details: `Return: ${cleanTag} | Taking: ${rec.taking_device}`
+              };
+            } else if (action === 'unmark') {
+              return {
+                ...rec,
+                return_device: '',
+                return_time: '',
+                sign: 'Done',
+                device_details: rec.taking_device ? `Taking: ${rec.taking_device}` : ''
               };
             } else {
               return {

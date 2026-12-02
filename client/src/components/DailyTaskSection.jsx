@@ -2281,10 +2281,10 @@ export default function DailyTaskSection({
                             </div>
 
                             {canEdit ? (
-                              <div style={{ display: 'flex', gap: '6px' }}>
+                              <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
                                 <button
                                   type="button"
-                                  onClick={() => handleResolveDevice(selectedDay, rnd.round_number, devTag, 'returned')}
+                                  onClick={() => handleResolveDevice(selectedDay, rnd.round_number, devTag, resolution?.status === 'returned' ? 'unmark' : 'returned')}
                                   style={{
                                     backgroundColor: resolution?.status === 'returned' ? '#15803d' : '#f0fdf4',
                                     color: resolution?.status === 'returned' ? '#ffffff' : '#15803d',
@@ -2295,13 +2295,13 @@ export default function DailyTaskSection({
                                     borderRadius: '6px',
                                     cursor: 'pointer'
                                   }}
-                                  title="Mark this device as found / returned to office"
+                                  title={resolution?.status === 'returned' ? 'Click to unmark Returned' : 'Mark this device as found / returned to office'}
                                 >
                                   ✓ Returned
                                 </button>
                                 <button
                                   type="button"
-                                  onClick={() => handleResolveDevice(selectedDay, rnd.round_number, devTag, 'missing')}
+                                  onClick={() => handleResolveDevice(selectedDay, rnd.round_number, devTag, resolution?.status === 'missing' ? 'unmark' : 'missing')}
                                   style={{
                                     backgroundColor: resolution?.status === 'missing' ? '#dc2626' : '#fef2f2',
                                     color: resolution?.status === 'missing' ? '#ffffff' : '#dc2626',
@@ -2312,10 +2312,29 @@ export default function DailyTaskSection({
                                     borderRadius: '6px',
                                     cursor: 'pointer'
                                   }}
-                                  title="Mark this device as missing"
+                                  title={resolution?.status === 'missing' ? 'Click to unmark Missing' : 'Mark this device as missing'}
                                 >
                                   ✕ Missing
                                 </button>
+                                {resolution && (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleResolveDevice(selectedDay, rnd.round_number, devTag, 'unmark')}
+                                    style={{
+                                      backgroundColor: '#f3f4f6',
+                                      color: '#374151',
+                                      border: '1px solid #d1d5db',
+                                      fontSize: '11px',
+                                      fontWeight: 700,
+                                      padding: '4px 8px',
+                                      borderRadius: '6px',
+                                      cursor: 'pointer'
+                                    }}
+                                    title="Unmark / take back this action"
+                                  >
+                                    ↺ Unmark
+                                  </button>
+                                )}
                               </div>
                             ) : (
                               <span style={{ fontSize: '11px', color: '#9ca3af', fontStyle: 'italic' }}>

@@ -2607,10 +2607,10 @@ export default function Dashboard({
                               </div>
                             </div>
                             {canEdit && (
-                              <div style={{ display: 'flex', gap: '4px' }}>
+                              <div style={{ display: 'flex', gap: '4px', flexWrap: 'wrap' }}>
                                 <button
                                   type="button"
-                                  onClick={() => handleResolveComparedDevice(item.device_tag, 'returned')}
+                                  onClick={() => handleResolveComparedDevice(item.device_tag, res?.status === 'returned' ? 'unmark' : 'returned')}
                                   style={{
                                     backgroundColor: res?.status === 'returned' ? '#15803d' : '#ffffff',
                                     color: res?.status === 'returned' ? '#ffffff' : '#15803d',
@@ -2621,12 +2621,13 @@ export default function Dashboard({
                                     borderRadius: '6px',
                                     cursor: 'pointer'
                                   }}
+                                  title={res?.status === 'returned' ? 'Click to unmark Returned' : 'Mark Returned'}
                                 >
                                   Returned
                                 </button>
                                 <button
                                   type="button"
-                                  onClick={() => handleResolveComparedDevice(item.device_tag, 'missing')}
+                                  onClick={() => handleResolveComparedDevice(item.device_tag, res?.status === 'missing' ? 'unmark' : 'missing')}
                                   style={{
                                     backgroundColor: res?.status === 'missing' ? '#dc2626' : '#ffffff',
                                     color: res?.status === 'missing' ? '#ffffff' : '#dc2626',
@@ -2637,9 +2638,29 @@ export default function Dashboard({
                                     borderRadius: '6px',
                                     cursor: 'pointer'
                                   }}
+                                  title={res?.status === 'missing' ? 'Click to unmark Missing' : 'Mark Missing'}
                                 >
                                   Missing
                                 </button>
+                                {res && (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleResolveComparedDevice(item.device_tag, 'unmark')}
+                                    style={{
+                                      backgroundColor: '#f3f4f6',
+                                      color: '#374151',
+                                      border: '1px solid #d1d5db',
+                                      fontSize: '11px',
+                                      fontWeight: 700,
+                                      padding: '4px 8px',
+                                      borderRadius: '6px',
+                                      cursor: 'pointer'
+                                    }}
+                                    title="Unmark / take back this action"
+                                  >
+                                    ↺ Unmark
+                                  </button>
+                                )}
                               </div>
                             )}
                           </div>

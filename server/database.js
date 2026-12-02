@@ -1664,19 +1664,22 @@ async function getDailyTaskKPIs(taskNumber = 17, taskDate = null) {
   }
 
   // 2. Also collect from all rounds' resolutions for this task (if a dropped device was marked returned or missing
-  // that was not already recorded in device_records)
+  // that was not already recorded in device_records). Normalize alias keys to canonical device tag so expanded
+  // aliases in resolutions_json are never counted multiple times for the same physical device.
   for (const rnd of taskRounds) {
     if (rnd.resolutions) {
       for (const [normTag, res] of Object.entries(rnd.resolutions)) {
+        const canonicalNorm = normalizeDeviceTag((res && res.device_tag) || normTag);
+        if (!canonicalNorm) continue;
         if (res && res.status === 'returned') {
-          if (!returnedDevSet.has(normTag)) {
+          if (!returnedDevSet.has(canonicalNorm)) {
             returnedCount++;
-            returnedDevSet.add(normTag);
+            returnedDevSet.add(canonicalNorm);
           }
-          missingDevSet.delete(normTag);
+          missingDevSet.delete(canonicalNorm);
         } else if (res && res.status === 'missing') {
-          if (!returnedDevSet.has(normTag)) {
-            missingDevSet.add(normTag);
+          if (!returnedDevSet.has(canonicalNorm)) {
+            missingDevSet.add(canonicalNorm);
           }
         }
       }

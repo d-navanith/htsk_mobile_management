@@ -1646,7 +1646,7 @@ async function getDailyTaskKPIs(taskNumber = 17, taskDate = null) {
 
     for (const dev of returnDevs) {
       const norm = normalizeDeviceTag(dev);
-      if (norm) {
+      if (norm && !returnedDevSet.has(norm)) {
         returnedCount++;
         returnedDevSet.add(norm);
         missingDevSet.delete(norm);

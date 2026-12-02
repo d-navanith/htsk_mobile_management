@@ -77,14 +77,15 @@ The platform has been re-architected with a mobile-first responsive foundation:
   - *Daily Task:* Opens `+ Add Next Task (Round Check)`.
   - *Inventory:* Opens `+ Add Device to Inventory`.
 - **Card Grid vs. Table View Toggle:** Mobile users can toggle between a dense data table and touch-friendly visual cards with large tap targets.
+- **Mobile-First Popups, Modals & Toast Alerts:** Centered toast notifications positioned safely below the mobile header, high-z-index modal overlays above navigation bars, and a redesigned **Task Comparison** popup featuring compact 2x2 metric cards, swipeable filter chips, and smooth touch-scrollable detail lists.
 - **Responsive User Account Management:** Touch-friendly mobile user cards with integrated role badges, animation toggle switches, and secure password management.
 
 ---
 
 ## 🚀 Release History & Changelog
 
-### 🟢 `v 1.0.1 - alpha 2` (Current Release — November 2026)
-This release delivers full mobile responsiveness, fleet inventory expansion, 2FA security, multi-key resolution, and workflow improvements:
+### 🟢 `v 1.0.1 - alpha 2` (Current Release — November–December 2026)
+This release delivers full mobile responsiveness, fleet inventory expansion, 2FA security, multi-key resolution, month-safe task scheduling, and workflow improvements:
 
 1. **Fleet Inventory Expansion (257 Mobile Phones):**
    - Expanded total master hardware catalog to **257 phones**:
@@ -110,6 +111,17 @@ This release delivers full mobile responsiveness, fleet inventory expansion, 2FA
 
 6. **Production Database Protection:**
    - Separated code-only deployment packages (`monsterasp_deploy_code_only.zip`) from database storage, preventing accidental overwrites during server deployments.
+
+7. **Mobile Popups, Toast Notifications & Task Comparison UX:**
+   - Positioned mobile toast alerts safely below the sticky mobile header and elevated `.modal-overlay` layers above all navigation bars.
+   - Redesigned the **Task Comparison** modal for phone viewports with compact 2x2 summary cards, horizontal swipeable filter tabs, and a full-height scrollable details body.
+
+8. **Month-Rollover & Collision-Free Multi-Month Task Numbering:**
+   - Resolved latest active day, calendar highlighting, inventory sync, and **Select task** dropdown ordering chronologically by calendar date (`YYYY-MM-DD`) with date hints (e.g., `Task 1.5 (Dec 1)`).
+   - Added date-scoped internal task number resolution (`resolveTaskNumberForDate` & `taskDisplayNo`) so recurring day-of-month numbers across months (e.g., Dec 15–30 vs Nov 15–30) never collide while keeping clean display labels.
+
+9. **Accurate Unique Returned & Missing Device KPIs:**
+   - Normalized resolution alias keys and deduplicated `device_records` return entries in `getDailyTaskKPIs` so **Returned Mobiles** and **Missing Devices** always reflect exact unique device counts.
 
 ---
 

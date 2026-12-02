@@ -2278,6 +2278,34 @@ async function getAllInventoryItems(filter = {}) {
     }
   }
 
+  // Fetch latest round for this day so Inventory also reflects Missing devices from latest two-table comparison
+  const latestInvRound = await dbGet(
+    `SELECT round_number, removed_devices, resolutions_json FROM daily_task_rounds WHERE task_number = ? AND (? = '' OR task_date = ?) ORDER BY round_number DESC LIMIT 1`,
+    [activeTaskNumber, invDateScope, invDateScope]
+  );
+  const latestMissingMap = new Map();
+  if (latestInvRound && latestInvRound.round_number >= 2 && latestInvRound.removed_devices) {
+    let remList = [];
+    try { remList = JSON.parse(latestInvRound.removed_devices) || []; } catch (e) {}
+    let ownRes = {};
+    if (latestInvRound.resolutions_json && latestInvRound.resolutions_json.trim() !== '') {
+      try {
+        const parsed = JSON.parse(latestInvRound.resolutions_json);
+        for (const [k, v] of Object.entries(parsed)) {
+          expandResolutionAliases(ownRes, k, v);
+        }
+      } catch (e) {}
+    }
+    for (const devTag of remList) {
+      const k = normalizeDeviceKey(devTag);
+      if (!k || activeMap.has(k)) continue;
+      const rObj = ownRes[normalizeDeviceTag(devTag)] || ownRes[String(devTag).trim()] || ownRes[String(devTag).trim().toLowerCase()];
+      if (rObj && rObj.status === 'missing') {
+        latestMissingMap.set(k, rObj);
+      }
+    }
+  }
+
   // Load all items in catalog
   let items = await dbAll(`SELECT * FROM inventory_items ORDER BY series ASC, id ASC`);
 
@@ -2350,6 +2378,13 @@ async function getAllInventoryItems(filter = {}) {
       if (isPn) pnInUse++;
       else if (isNew) newInUse++;
       else if (isCass) cassInUse++;
+    } else if (latestMissingMap.has(key)) {
+      status = 'Missing';
+      holder = 'Missing (Not in Latest Check)';
+      sign = 'Missing';
+      task_number = activeTaskNumber;
+      task_date = activeTaskDate;
+      missing++;
     }
 
     return {
@@ -2366,9 +2401,9 @@ async function getAllInventoryItems(filter = {}) {
     };
   });
 
-  // Matches exactly the active day count (78 on Nov 19)
-  const inUse = dayRecords.length;
-  const available = Math.max(0, catalog.length - inUse);
+  // Compare latest table devices with the 257-device inventory catalog
+  const inUse = activeMap.size || dayRecords.length;
+  const available = Math.max(0, catalog.length - inUse - missing - maintenance);
 
   // 5. Available days list
   const availableDays = await dbAll(`
@@ -2698,6 +2733,8 @@ async function getTaskRounds(taskNumber, taskDate) {
     }
   } catch (err) {}
 
+  const maxRoundNumber = rounds.reduce((maxR, item) => Math.max(maxR, Number(item.round_number) || 1), 1);
+
   return rounds.map(r => {
     let records = [];
     if (r.records_json && r.records_json !== '[]') {
@@ -2750,33 +2787,36 @@ async function getTaskRounds(taskNumber, taskDate) {
       } catch (e) {}
     }
 
-    // Apply resolutions so that previous task / round records show returned or missing status in their row
-    records = records.map(rec => {
-      const normTaking = normalizeDeviceTag(rec.taking_device);
-      const res = allResolutions[normTaking] || parsedResolutions[normTaking];
-      if (res) {
-        if (res.status === 'returned') {
-          return {
-            ...rec,
-            return_device: res.device_tag || rec.taking_device,
-            return_time: res.check_time || checkTime || 'Office Returned',
-            sign: 'Done',
-            device_details: `Return: ${res.device_tag || rec.taking_device} | Taking: ${rec.taking_device}`,
-            is_resolved_returned: true
-          };
-        } else if (res.status === 'missing') {
-          return {
-            ...rec,
-            return_device: '',
-            return_time: '',
-            sign: 'Missing',
-            device_details: 'Missing Device (Attention Required)',
-            is_resolved_missing: true
-          };
+    // Never mark devices in the latest table as returned/missing: pasted devices in the latest round are actively in use.
+    // Only earlier rounds (r.round_number < maxRoundNumber) display returned/missing badges from dropped-device resolutions.
+    if (Number(r.round_number) < maxRoundNumber) {
+      records = records.map(rec => {
+        const normTaking = normalizeDeviceTag(rec.taking_device);
+        const res = allResolutions[normTaking] || parsedResolutions[normTaking];
+        if (res) {
+          if (res.status === 'returned') {
+            return {
+              ...rec,
+              return_device: res.device_tag || rec.taking_device,
+              return_time: res.check_time || checkTime || 'Office Returned',
+              sign: 'Done',
+              device_details: `Return: ${res.device_tag || rec.taking_device} | Taking: ${rec.taking_device}`,
+              is_resolved_returned: true
+            };
+          } else if (res.status === 'missing') {
+            return {
+              ...rec,
+              return_device: '',
+              return_time: '',
+              sign: 'Missing',
+              device_details: 'Missing Device (Attention Required)',
+              is_resolved_missing: true
+            };
+          }
         }
-      }
-      return rec;
-    });
+        return rec;
+      });
+    }
 
     return {
       ...r,
@@ -3083,8 +3123,25 @@ async function resolveDroppedDevice({ task_number = 19, task_date = null, round_
   // 2. Update daily_task_rounds resolutions_json
   await dbRun(`UPDATE daily_task_rounds SET resolutions_json = ? WHERE id = ?`, [JSON.stringify(resolutions), round.id]);
 
-  // 3. Find any existing device_record matching this device in this task (checking taking_device OR return_device with normalization)
-  const allTaskRecs = await dbAll(`SELECT id, taking_device, return_device FROM device_records WHERE task_number = ?`, [tNum]);
+  // Identify devices actively in use in the latest round so we NEVER overwrite them in device_records or the latest table
+  const latestRoundForTask = await dbGet(
+    `SELECT round_number, raw_list FROM daily_task_rounds WHERE task_number = ? ORDER BY round_number DESC LIMIT 1`,
+    [tNum]
+  );
+  const latestRoundNum = latestRoundForTask ? Number(latestRoundForTask.round_number) : 1;
+  const latestActiveNormSet = new Set();
+  if (latestRoundForTask && latestRoundForTask.raw_list) {
+    for (const line of latestRoundForTask.raw_list.split(/\r?\n/)) {
+      const n = normalizeDeviceTag(line.trim());
+      if (n) latestActiveNormSet.add(n);
+    }
+  }
+  const isActiveInLatestRound = latestActiveNormSet.has(normTag);
+
+  // 3. Find any existing device_record matching this device in this task (skip if actively in use in the latest table)
+  const allTaskRecs = isActiveInLatestRound
+    ? []
+    : await dbAll(`SELECT id, taking_device, return_device FROM device_records WHERE task_number = ?`, [tNum]);
   const existingMatches = allTaskRecs.filter(r => 
     normalizeDeviceTag(r.taking_device) === normTag || 
     normalizeDeviceTag(r.return_device) === normTag
@@ -3229,9 +3286,10 @@ async function resolveDroppedDevice({ task_number = 19, task_date = null, round_
     });
   }
 
-  // 4. Update records_json in daily_task_rounds for this task if stored
+  // 4. Update records_json in daily_task_rounds ONLY for rounds before the latest table
   const allRounds = await dbAll(`SELECT id, records_json, round_number FROM daily_task_rounds WHERE task_number = ?`, [tNum]);
   for (const rndItem of allRounds) {
+    if (Number(rndItem.round_number) >= latestRoundNum) continue;
     if (rndItem.records_json && rndItem.records_json !== '[]') {
       try {
         let recList = JSON.parse(rndItem.records_json);
